@@ -4,12 +4,19 @@ const app = express();
 app.use(express.json());
 
 const {
-  WHATSAPP_TOKEN,      // jeton d'accès Meta (WhatsApp Cloud API)
-  PHONE_NUMBER_ID,     // identifiant du numéro WhatsApp Business
-  VERIFY_TOKEN,        // mot de passe libre, choisi par toi
-  GROQ_API_KEY,        // clé gratuite sur console.groq.com
+  WHATSAPP_TOKEN,
+  PHONE_NUMBER_ID,
+  VERIFY_TOKEN,
+  GROQ_API_KEY,
   PORT = 3000,
 } = process.env;
+
+console.log("Variables :", {
+  WHATSAPP_TOKEN: !!WHATSAPP_TOKEN,
+  PHONE_NUMBER_ID: PHONE_NUMBER_ID || "MANQUANT",
+  VERIFY_TOKEN: !!VERIFY_TOKEN,
+  GROQ_API_KEY: !!GROQ_API_KEY,
+});
 
 const MODELE = "llama-3.3-70b-versatile";
 
@@ -36,23 +43,29 @@ async function demanderIA(numero, texte) {
       temperature: 0.7,
     }),
   });
-  if (!reponse.ok) throw new Error(`IA : ${reponse.status}`);
+  if (!reponse.ok) {
+    console.log("Erreur IA :", reponse.status, await reponse.text());
+    throw new Error(`IA : ${reponse.status}`);
+  }
   const data = await reponse.json();
   const texteIA = data.choices[0].message.content.trim();
+  console.log("Réponse IA prête :", texteIA.slice(0, 80));
   histo.push({ role: "assistant", content: texteIA });
   historiques.set(numero, histo.slice(-10));
   return texteIA;
 }
 
 async function envoyerWhatsApp(numero, texte) {
-  await fetch(`https://graph.facebook.com/v21.0/${PHONE_NUMBER_ID}/messages`, {
+  const r = await fetch(`https://graph.facebook.com/v21.0/${PHONE_NUMBER_ID}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", to: numero, type: "text", text: { body: texte } }),
   });
+  console.log("Envoi WhatsApp :", r.status, await r.text());
 }
 
 app.get("/webhook", (req, res) => {
+  console.log("Vérification webhook :", req.query["hub.mode"]);
   if (req.query["hub.mode"] === "subscribe" && req.query["hub.verify_token"] === VERIFY_TOKEN) {
     return res.status(200).send(req.query["hub.challenge"]);
   }
@@ -60,18 +73,23 @@ app.get("/webhook", (req, res) => {
 });
 
 app.post("/webhook", async (req, res) => {
+  console.log("Reçu :", JSON.stringify(req.body));
   res.sendStatus(200);
   try {
     const message = req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-    if (!message) return;
+    if (!message) {
+      console.log("Pas de message texte dans cette notification.");
+      return;
+    }
     const numero = message.from;
+    console.log("Message de", numero, ":", message.text?.body);
     if (message.type !== "text") {
       return envoyerWhatsApp(numero, "Pour ce test, écris-moi ton idée en texte. Les messages vocaux arrivent bientôt !");
     }
     const reponse = await demanderIA(numero, message.text.body);
     await envoyerWhatsApp(numero, reponse);
   } catch (err) {
-    console.error(err);
+    console.error("Erreur :", err);
   }
 });
 
